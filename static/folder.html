@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Folder Browser - Local Folder Share</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      max-width: 1080px;
+      margin: 24px auto;
+      padding: 0 16px;
+      line-height: 1.5;
+      color: #111;
+      background: #fff;
+    }
+    header, section {
+      margin-bottom: 24px;
+      padding: 16px;
+      border: 1px solid #d0d7de;
+    }
+    h1, h2 {
+      margin: 0 0 12px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 12px;
+    }
+    th, td {
+      border: 1px solid #d0d7de;
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: middle;
+    }
+    th {
+      background: #f6f8fa;
+    }
+    button {
+      padding: 6px 10px;
+      font: inherit;
+      cursor: pointer;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      word-break: break-all;
+    }
+    .breadcrumbs a {
+      margin-right: 4px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="row">
+      <a href="/">&larr; All Folders</a>
+    </div>
+    <h1 id="folderTitle">Loading folder...</h1>
+    <div class="row">
+      <span id="folderStats"></span>
+    </div>
+    <div class="row">
+      <span>Local Folder URL:</span>
+      <strong id="shareUrl" class="mono"></strong>
+      <button type="button" id="copyUrlBtn">Copy URL</button>
+      <span id="copyStatus"></span>
+    </div>
+    <div class="row">
+      <button type="button" id="downloadAllFolderBtn">Download All (Entire Folder)</button>
+      <a id="batDownloadLink" href="#">Mirror Folder (.bat for Windows)</a>
+      <a id="ps1DownloadLink" href="#">Mirror Script (.ps1)</a>
+      <a id="pyDownloadLink" href="#">Mirror Script (.py)</a>
+      <a id="manifestDownloadLink" href="#">Manifest (.json)</a>
+      <button type="button" id="directSaveBtn" hidden>Save Folder Directly to PC</button>
+      <button type="button" id="deleteBtn">Delete Folder</button>
+    </div>
+    <div id="mirrorStatus"></div>
+  </header>
+
+  <section>
+    <div class="row">
+      <div class="breadcrumbs" id="breadcrumbs" style="margin-right: auto;"></div>
+      <button type="button" id="downloadAllViewBtn">Download All (This View)</button>
+    </div>
+    <div id="viewDownloadStatus"></div>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Size</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="entriesBody">
+        <tr><td colspan="4">Loading...</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <script>
+    const pathParts = window.location.pathname.split("/").filter(Boolean);
+    const folderId = pathParts[pathParts.length - 1];
+
+    const folderTitleEl = document.getElementById("folderTitle");
+    const folderStatsEl = document.getElementById("folderStats");
+    const shareUrlEl = document.getElementById("shareUrl");
+    const copyUrlBtn = document.getElementById("copyUrlBtn");
+    const copyStatusEl = document.getElementById("copyStatus");
+    const batDownloadLink = document.getElementById("batDownloadLink");
+    const ps1DownloadLink = document.getElementById("ps1DownloadLink");
+    const pyDownloadLink = document.getElementById("pyDownloadLink");
+    const manifestDownloadLink = document.getElementById("manifestDownloadLink");
+    const downloadAllFolderBtn = document.getElementById("downloadAllFolderBtn");
+    const downloadAllViewBtn = document.getElementById("downloadAllViewBtn");
+    const directSaveBtn = document.getElementById("directSaveBtn");
+    const deleteBtn = document.getElementById("deleteBtn");
+    const mirrorStatusEl = document.getElementById("mirrorStatus");
+    const viewDownloadStatusEl = document.getElementById("viewDownloadStatus");
+    const breadcrumbsEl = document.getElementById("breadcrumbs");
+    const entriesBody = document.getElementById("entriesBody");
+
+    let currentFolder = null;
+    let currentViewFiles = [];
+
+    function formatBytes(bytes) {
+      if (bytes === 0) return "0 B";
+      const units = ["B", "KB", "MB", "GB", "TB"];
+      const idx = Math.floor(Math.log(bytes) / Math.log(1024));
+      const value = bytes / Math.pow(1024, idx);
+      return value.toFixed(idx === 0 ? 0 : 2) + " " + units[idx];
+    }
+
+    function copyText(text, statusEl) {
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(() => {
+          statusEl.textContent = "Copied";
+          setTimeout(() => { statusEl.textContent = ""; }, 1500);
+        });
+        return;
+      }
+      const temp = document.createElement("textarea");
+      temp.value = text;
+      temp.style.position = "fixed";
+      temp.style.opacity = "0";
+      document.body.appendChild(temp);
+      temp.select();
+      document.execCommand("copy");
+      document.body.removeChild(temp);
+      statusEl.textContent = "Copied";
+      setTimeout(() => { statusEl.textContent = ""; }, 1500);
+    }
+
+    function getCurrentSubpath() {
+      const params = new URLSearchParams(window.location.search);
+      return params.get("path") || "";
+    }
+
+    function navigateToSubpath(subpath) {
+      const url = new URL(window.location.href);
+      if (subpath) {
+        url.searchParams.set("path", subpath);
+      } else {
+        url.searchParams.delete("path");
+      }
+      window.history.pushState({ subpath }, "", url.toString());
+      loadBrowse(subpath);
+    }
+
+    function renderBreadcrumbs(rootName, currentPath) {
+      breadcrumbsEl.innerHTML = "";
+      const label = document.createElement("strong");
+      label.textContent = "Path: ";
+      breadcrumbsEl.appendChild(label);
+
+      const rootLink = document.createElement("a");
+      rootLink.href = "/folder/" + folderId;
+      rootLink.textContent = rootName;
+      rootLink.addEventListener("click", (e) => {
+        e.preventDefault();
+        navigateToSubpath("");
+      });
+      breadcrumbsEl.appendChild(rootLink);
+
+      if (!currentPath) return;
+
+      const segments = currentPath.split("/").filter(Boolean);
+      let built = "";
+      for (const seg of segments) {
+        const sep = document.createElement("span");
+        sep.textContent = " / ";
+        breadcrumbsEl.appendChild(sep);
+
+        built = built ? built + "/" + seg : seg;
+        const target = built;
+        const segLink = document.createElement("a");
+        segLink.href = "/folder/" + folderId + "?path=" + encodeURIComponent(target);
+        segLink.textContent = seg;
+        segLink.addEventListener("click", (e) => {
+          e.preventDefault();
+          navigateToSubpath(target);
+        });
+        breadcrumbsEl.appendChild(segLink);
+      }
+    }
+
+    function createCell(content) {
+      const td = document.createElement("td");
+      if (typeof content === "string") {
+        td.textContent = content;
+      } else {
+        td.appendChild(content);
+      }
+      return td;
+    }
+
+    async function loadFolderHeader() {
+      const res = await fetch("/api/folders/" + folderId);
+      if (!res.ok) {
+        folderTitleEl.textContent = "Folder not found";
+        entriesBody.innerHTML = "<tr><td colspan='4'>Folder does not exist or was deleted.</td></tr>";
+        return false;
+      }
+      currentFolder = await res.json();
+      document.title = currentFolder.name + " - Local Folder Share";
+      folderTitleEl.textContent = currentFolder.name;
+      folderStatsEl.textContent =
+        currentFolder.file_count + " files | " +
+        formatBytes(currentFolder.total_size) + " | Stored: " +
+        new Date(currentFolder.created_at).toLocaleString();
+      shareUrlEl.textContent = currentFolder.share_url;
+
+      batDownloadLink.href = "/api/folders/" + folderId + "/mirror-script?format=bat";
+      ps1DownloadLink.href = "/api/folders/" + folderId + "/mirror-script?format=ps1";
+      pyDownloadLink.href = "/api/folders/" + folderId + "/mirror-script?format=py";
+      manifestDownloadLink.href = "/api/folders/" + folderId + "/manifest?download=1";
+
+      if (typeof window.showDirectoryPicker === "function" && window.isSecureContext) {
+        directSaveBtn.hidden = false;
+      }
+      return true;
+    }
+
+    async function loadBrowse(subpath) {
+      const url = "/api/folders/" + folderId + "/browse?path=" + encodeURIComponent(subpath || "");
+      const res = await fetch(url);
+      if (!res.ok) {
+        entriesBody.innerHTML = "<tr><td colspan='4'>Subfolder not found.</td></tr>";
+        return;
+      }
+      const data = await res.json();
+      currentViewFiles = data.files || [];
+      downloadAllViewBtn.disabled = currentViewFiles.length === 0;
+      renderBreadcrumbs(data.folder.name, data.current_path);
+      entriesBody.innerHTML = "";
+
+      if (data.current_path) {
+        const parentParts = data.current_path.split("/").filter(Boolean);
+        parentParts.pop();
+        const parentPath = parentParts.join("/");
+        const upTr = document.createElement("tr");
+        const upLink = document.createElement("a");
+        upLink.href = parentPath
+          ? "/folder/" + folderId + "?path=" + encodeURIComponent(parentPath)
+          : "/folder/" + folderId;
+        upLink.textContent = ".. (Parent Folder)";
+        upLink.addEventListener("click", (e) => {
+          e.preventDefault();
+          navigateToSubpath(parentPath);
+        });
+        upTr.appendChild(createCell(upLink));
+        upTr.appendChild(createCell("Folder"));
+        upTr.appendChild(createCell("-"));
+        upTr.appendChild(createCell(""));
+        entriesBody.appendChild(upTr);
+      }
+
+      if (data.directories.length === 0 && data.files.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 4;
+        td.textContent = "This folder is empty.";
+        tr.appendChild(td);
+        entriesBody.appendChild(tr);
+        return;
+      }
+
+      for (const dir of data.directories) {
+        const tr = document.createElement("tr");
+        const dirLink = document.createElement("a");
+        dirLink.href = "/folder/" + folderId + "?path=" + encodeURIComponent(dir.path);
+        dirLink.textContent = dir.name + "/";
+        dirLink.addEventListener("click", (e) => {
+          e.preventDefault();
+          navigateToSubpath(dir.path);
+        });
+        tr.appendChild(createCell(dirLink));
+        tr.appendChild(createCell("Folder"));
+        tr.appendChild(createCell("-"));
+
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.textContent = "Open";
+        openBtn.addEventListener("click", () => navigateToSubpath(dir.path));
+        tr.appendChild(createCell(openBtn));
+
+        entriesBody.appendChild(tr);
+      }
+
+      for (const file of data.files) {
+        const tr = document.createElement("tr");
+        tr.appendChild(createCell(file.name));
+        tr.appendChild(createCell("File"));
+        tr.appendChild(createCell(formatBytes(file.size)));
+
+        const dlLink = document.createElement("a");
+        dlLink.href = file.download_url;
+        dlLink.textContent = "Download";
+        tr.appendChild(createCell(dlLink));
+
+        entriesBody.appendChild(tr);
+      }
+    }
+
+    async function saveDirectlyWithPicker() {
+      if (!currentFolder) return;
+      try {
+        const rootHandle = await window.showDirectoryPicker({ mode: "readwrite" });
+        const targetFolderHandle = await rootHandle.getDirectoryHandle(currentFolder.name, { create: true });
+        mirrorStatusEl.textContent = "Fetching file manifest...";
+        const res = await fetch("/api/folders/" + folderId + "/manifest");
+        const manifest = await res.json();
+
+        for (const dirRel of manifest.dirs || []) {
+          let dirHandle = targetFolderHandle;
+          for (const part of dirRel.split("/").filter(Boolean)) {
+            dirHandle = await dirHandle.getDirectoryHandle(part, { create: true });
+          }
+        }
+
+        const total = manifest.files.length;
+        for (let i = 0; i < total; i++) {
+          const item = manifest.files[i];
+          mirrorStatusEl.textContent = "Downloading [" + (i + 1) + "/" + total + "] " + item.path;
+          const parts = item.path.split("/").filter(Boolean);
+          const fileName = parts.pop();
+          let dirHandle = targetFolderHandle;
+          for (const part of parts) {
+            dirHandle = await dirHandle.getDirectoryHandle(part, { create: true });
+          }
+          const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
+          const writable = await fileHandle.createWritable();
+          const fileResp = await fetch(item.url);
+          if (!fileResp.ok || !fileResp.body) {
+            throw new Error("Failed downloading " + item.path);
+          }
+          await fileResp.body.pipeTo(writable);
+        }
+        mirrorStatusEl.textContent = "Saved entire folder directly into " + currentFolder.name;
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          mirrorStatusEl.textContent = "Cancelled.";
+        } else {
+          mirrorStatusEl.textContent = "Error: " + err.message;
+        }
+      }
+    }
+
+    function triggerFileDownload(url, fileName) {
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      link.style.display = "none";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+
+    async function downloadFileList(items, statusEl) {
+      if (!items || items.length === 0) {
+        statusEl.textContent = "No files to download.";
+        return;
+      }
+      downloadAllFolderBtn.disabled = true;
+      downloadAllViewBtn.disabled = true;
+      try {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          const fileName = item.name || item.path.split("/").pop();
+          statusEl.textContent = "Downloading [" + (i + 1) + "/" + items.length + "] " + (item.path || fileName);
+          triggerFileDownload(item.url || item.download_url, fileName);
+          if (i < items.length - 1) {
+            await new Promise((resolve) => setTimeout(resolve, 300));
+          }
+        }
+        statusEl.textContent = "Triggered download for " + items.length + " files.";
+      } finally {
+        downloadAllFolderBtn.disabled = false;
+        downloadAllViewBtn.disabled = currentViewFiles.length === 0;
+      }
+    }
+
+    async function downloadEntireFolderInBrowser() {
+      mirrorStatusEl.textContent = "Loading file list...";
+      const res = await fetch("/api/folders/" + folderId + "/manifest");
+      if (!res.ok) {
+        mirrorStatusEl.textContent = "Failed to load folder manifest.";
+        return;
+      }
+      const manifest = await res.json();
+      await downloadFileList(manifest.files || [], mirrorStatusEl);
+    }
+
+    copyUrlBtn.addEventListener("click", () => {
+      if (currentFolder) copyText(currentFolder.share_url, copyStatusEl);
+    });
+
+    downloadAllFolderBtn.addEventListener("click", downloadEntireFolderInBrowser);
+
+    downloadAllViewBtn.addEventListener("click", () => {
+      downloadFileList(currentViewFiles, viewDownloadStatusEl);
+    });
+
+    directSaveBtn.addEventListener("click", saveDirectlyWithPicker);
+
+    deleteBtn.addEventListener("click", async () => {
+      if (!currentFolder) return;
+      if (!confirm("Permanently delete folder '" + currentFolder.name + "' and all its files?")) {
+        return;
+      }
+      const res = await fetch("/api/folders/" + folderId, { method: "DELETE" });
+      if (res.ok) {
+        window.location.href = "/";
+      } else {
+        alert("Failed to delete folder.");
+      }
+    });
+
+    window.addEventListener("popstate", () => {
+      loadBrowse(getCurrentSubpath());
+    });
+
+    loadFolderHeader().then((ok) => {
+      if (ok) {
+        loadBrowse(getCurrentSubpath());
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Local Folder Share</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      max-width: 1080px;
+      margin: 24px auto;
+      padding: 0 16px;
+      line-height: 1.5;
+      color: #111;
+      background: #fff;
+    }
+    header, section {
+      margin-bottom: 24px;
+      padding: 16px;
+      border: 1px solid #d0d7de;
+    }
+    h1, h2 {
+      margin: 0 0 12px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 12px;
+    }
+    th, td {
+      border: 1px solid #d0d7de;
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: middle;
+    }
+    th {
+      background: #f6f8fa;
+    }
+    button, input[type="text"] {
+      padding: 6px 10px;
+      font: inherit;
+    }
+    button {
+      cursor: pointer;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      word-break: break-all;
+    }
+    progress {
+      width: 280px;
+      height: 18px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Local Folder Share (Offline LAN Storage)</h1>
+    <div class="row">
+      <span>Local Network URL:</span>
+      <strong id="lanUrl" class="mono">Loading...</strong>
+      <button type="button" id="copyLanBtn">Copy URL</button>
+      <span id="copyLanStatus"></span>
+    </div>
+    <small>Permanent storage without timers, expiry, or ZIP compression.</small>
+  </header>
+
+  <section>
+    <h2>Upload Folder</h2>
+    <form id="uploadForm">
+      <div class="row">
+        <label for="folderInput">Select Folder:</label>
+        <input id="folderInput" type="file" webkitdirectory directory multiple required>
+      </div>
+      <div class="row">
+        <label for="folderNameInput">Folder Name:</label>
+        <input id="folderNameInput" type="text" placeholder="Auto-detected from folder">
+        <button type="submit" id="uploadBtn">Upload Folder</button>
+      </div>
+      <div class="row">
+        <progress id="uploadProgress" value="0" max="100" hidden></progress>
+        <span id="uploadStatus"></span>
+      </div>
+    </form>
+  </section>
+
+  <section>
+    <div class="row">
+      <h2 style="margin-right: auto;">Stored Folders</h2>
+      <button type="button" id="refreshBtn">Refresh</button>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Folder Name</th>
+          <th>Download</th>
+        </tr>
+      </thead>
+      <tbody id="foldersBody">
+        <tr><td colspan="2">Loading...</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <script>
+    const lanUrlEl = document.getElementById("lanUrl");
+    const copyLanBtn = document.getElementById("copyLanBtn");
+    const copyLanStatus = document.getElementById("copyLanStatus");
+    const uploadForm = document.getElementById("uploadForm");
+    const folderInput = document.getElementById("folderInput");
+    const folderNameInput = document.getElementById("folderNameInput");
+    const uploadBtn = document.getElementById("uploadBtn");
+    const uploadProgress = document.getElementById("uploadProgress");
+    const uploadStatus = document.getElementById("uploadStatus");
+    const foldersBody = document.getElementById("foldersBody");
+    const refreshBtn = document.getElementById("refreshBtn");
+
+    let currentBaseUrl = window.location.origin;
+    let currentStorageMode = "local";
+
+    function formatBytes(bytes) {
+      if (bytes === 0) return "0 B";
+      const units = ["B", "KB", "MB", "GB", "TB"];
+      const idx = Math.floor(Math.log(bytes) / Math.log(1024));
+      const value = bytes / Math.pow(1024, idx);
+      return value.toFixed(idx === 0 ? 0 : 2) + " " + units[idx];
+    }
+
+    function copyText(text, statusEl) {
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(() => {
+          if (statusEl) statusEl.textContent = "Copied";
+          setTimeout(() => { if (statusEl) statusEl.textContent = ""; }, 1500);
+        });
+        return;
+      }
+      const temp = document.createElement("textarea");
+      temp.value = text;
+      temp.style.position = "fixed";
+      temp.style.opacity = "0";
+      document.body.appendChild(temp);
+      temp.select();
+      document.execCommand("copy");
+      document.body.removeChild(temp);
+      if (statusEl) statusEl.textContent = "Copied";
+      setTimeout(() => { if (statusEl) statusEl.textContent = ""; }, 1500);
+    }
+
+    async function loadServerInfo() {
+      const res = await fetch("/api/info");
+      const data = await res.json();
+      currentBaseUrl = data.base_url;
+      currentStorageMode = data.storage_mode || "local";
+      lanUrlEl.textContent = data.base_url;
+    }
+
+    async function readErrorDetail(res, fallback) {
+      try {
+        const body = await res.json();
+        if (body && body.detail) return body.detail;
+      } catch (_) {}
+      return fallback;
+    }
+
+    function createCell(content) {
+      const td = document.createElement("td");
+      if (typeof content === "string") {
+        td.textContent = content;
+      } else {
+        td.appendChild(content);
+      }
+      return td;
+    }
+
+    async function loadFolders() {
+      const res = await fetch("/api/folders");
+      foldersBody.innerHTML = "";
+
+      if (!res.ok) {
+        const errMsg = await readErrorDetail(res, "Failed to load folders.");
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 2;
+        td.textContent = errMsg;
+        tr.appendChild(td);
+        foldersBody.appendChild(tr);
+        return;
+      }
+
+      const data = await res.json();
+
+      if (!data.folders || data.folders.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 2;
+        td.textContent = "No folders stored yet.";
+        tr.appendChild(td);
+        foldersBody.appendChild(tr);
+        return;
+      }
+
+      for (const folder of data.folders) {
+        const tr = document.createElement("tr");
+
+        const openLink = document.createElement("a");
+        openLink.href = "/folder/" + folder.id;
+        openLink.textContent = folder.name;
+        tr.appendChild(createCell(openLink));
+
+        const downloadAllBtn = document.createElement("button");
+        downloadAllBtn.type = "button";
+        downloadAllBtn.textContent = "Download All";
+        downloadAllBtn.addEventListener("click", async () => {
+          downloadAllBtn.disabled = true;
+          try {
+            const mRes = await fetch("/api/folders/" + folder.id + "/manifest");
+            if (!mRes.ok) {
+              alert("Failed to load folder manifest.");
+              return;
+            }
+            const manifest = await mRes.json();
+            const items = manifest.files || [];
+            if (items.length === 0) {
+              alert("This folder is empty.");
+              return;
+            }
+            for (let i = 0; i < items.length; i++) {
+              const item = items[i];
+              const fileName = item.path.split("/").pop();
+              downloadAllBtn.textContent = "Downloading " + (i + 1) + "/" + items.length;
+              const link = document.createElement("a");
+              link.href = item.url;
+              link.download = fileName;
+              link.style.display = "none";
+              document.body.appendChild(link);
+              link.click();
+              document.body.removeChild(link);
+              if (i < items.length - 1) {
+                await new Promise((resolve) => setTimeout(resolve, 300));
+              }
+            }
+          } finally {
+            downloadAllBtn.textContent = "Download All";
+            downloadAllBtn.disabled = false;
+          }
+        });
+
+        tr.appendChild(createCell(downloadAllBtn));
+
+        foldersBody.appendChild(tr);
+      }
+    }
+
+    folderInput.addEventListener("change", () => {
+      const files = Array.from(folderInput.files || []);
+      if (files.length === 0) return;
+      const firstRel = files[0].webkitRelativePath || files[0].name;
+      const rootName = firstRel.includes("/") ? firstRel.split("/")[0] : "SharedFolder";
+      folderNameInput.value = rootName;
+      const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+      uploadStatus.textContent = files.length + " files selected (" + formatBytes(totalBytes) + ")";
+    });
+
+    uploadForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const files = Array.from(folderInput.files || []);
+      if (files.length === 0) {
+        uploadStatus.textContent = "Please select a folder first.";
+        return;
+      }
+
+      const firstRel = files[0].webkitRelativePath || files[0].name;
+      const detectedRoot = firstRel.includes("/") ? firstRel.split("/")[0] : "SharedFolder";
+      const folderName = folderNameInput.value.trim() || detectedRoot;
+      const stripPrefix = firstRel.includes("/") ? detectedRoot + "/" : "";
+
+      if (currentStorageMode === "blob") {
+        const oversized = files.find((f) => f.size > 4 * 1024 * 1024);
+        if (oversized) {
+          uploadStatus.textContent = "Error: '" + oversized.name + "' exceeds Vercel's 4 MB per-file upload limit.";
+          return;
+        }
+      }
+
+      uploadBtn.disabled = true;
+      uploadProgress.hidden = false;
+      uploadProgress.value = 0;
+      uploadProgress.max = files.length;
+      uploadStatus.textContent = "Creating folder...";
+
+      try {
+        const initRes = await fetch("/api/folders/init", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ folder_name: folderName })
+        });
+        if (!initRes.ok) {
+          throw new Error(await readErrorDetail(initRes, "Failed to initialize folder."));
+        }
+        const folderInfo = await initRes.json();
+        const folderId = folderInfo.id;
+
+        const maxFilesPerBatch = currentStorageMode === "blob" ? 20 : 40;
+        const maxBytesPerBatch = (currentStorageMode === "blob" ? 3 : 32) * 1024 * 1024;
+        let idx = 0;
+
+        while (idx < files.length) {
+          const formData = new FormData();
+          let batchCount = 0;
+          let batchBytes = 0;
+
+          while (idx < files.length && batchCount < maxFilesPerBatch) {
+            const file = files[idx];
+            if (batchCount > 0 && batchBytes + file.size > maxBytesPerBatch) {
+              break;
+            }
+            let relPath = file.webkitRelativePath || file.name;
+            if (stripPrefix && relPath.startsWith(stripPrefix)) {
+              relPath = relPath.slice(stripPrefix.length);
+            }
+            if (!relPath) {
+              relPath = file.name;
+            }
+            formData.append("files", file, file.name);
+            formData.append("paths", relPath);
+            batchCount += 1;
+            batchBytes += file.size;
+            idx += 1;
+          }
+
+          const batchRes = await fetch("/api/folders/" + folderId + "/files", {
+            method: "POST",
+            body: formData
+          });
+          if (!batchRes.ok) {
+            throw new Error(await readErrorDetail(batchRes, "Failed while uploading batch."));
+          }
+
+          uploadProgress.value = idx;
+          uploadStatus.textContent = "Uploaded " + idx + " / " + files.length + " files...";
+        }
+
+        uploadStatus.textContent = "Upload complete: " + folderInfo.share_url;
+        uploadForm.reset();
+        await loadFolders();
+      } catch (err) {
+        uploadStatus.textContent = "Error: " + err.message;
+      } finally {
+        uploadBtn.disabled = false;
+      }
+    });
+
+    copyLanBtn.addEventListener("click", () => copyText(currentBaseUrl, copyLanStatus));
+    refreshBtn.addEventListener("click", loadFolders);
+
+    loadServerInfo().then(loadFolders);
+  </script>
+</body>
+</html>
