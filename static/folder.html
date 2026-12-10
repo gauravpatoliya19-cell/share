@@ -73,11 +73,12 @@
       <span id="copyStatus"></span>
     </div>
     <div class="row">
-      <button type="button" id="downloadAllFolderBtn">Download Folder</button>
       <a id="batDownloadLink" href="#">Mirror Folder (.bat for Windows)</a>
       <a id="ps1DownloadLink" href="#">Mirror Script (.ps1)</a>
       <a id="pyDownloadLink" href="#">Mirror Script (.py)</a>
       <a id="manifestDownloadLink" href="#">Manifest (.json)</a>
+      <button type="button" id="downloadAllFolderBtn">Download All Files</button>
+      <button type="button" id="directSaveBtn" hidden>Save to Folder...</button>
       <button type="button" id="deleteBtn">Delete Folder</button>
     </div>
     <div id="mirrorStatus"></div>
@@ -119,6 +120,7 @@
     const manifestDownloadLink = document.getElementById("manifestDownloadLink");
     const downloadAllFolderBtn = document.getElementById("downloadAllFolderBtn");
     const downloadAllViewBtn = document.getElementById("downloadAllViewBtn");
+    const directSaveBtn = document.getElementById("directSaveBtn");
     const deleteBtn = document.getElementById("deleteBtn");
     const mirrorStatusEl = document.getElementById("mirrorStatus");
     const viewDownloadStatusEl = document.getElementById("viewDownloadStatus");
@@ -239,6 +241,9 @@
       ps1DownloadLink.href = "/api/folders/" + folderId + "/mirror-script?format=ps1";
       pyDownloadLink.href = "/api/folders/" + folderId + "/mirror-script?format=py";
       manifestDownloadLink.href = "/api/folders/" + folderId + "/manifest?download=1";
+      if (typeof window.showDirectoryPicker === "function" && window.isSecureContext) {
+        directSaveBtn.hidden = false;
+      }
       return true;
     }
 
@@ -335,7 +340,7 @@
         const targetFolderHandle = rootHandle.name === safeFolderName
           ? rootHandle
           : await rootHandle.getDirectoryHandle(safeFolderName, { create: true });
-        downloadAllFolderBtn.disabled = true;
+        directSaveBtn.disabled = true;
         mirrorStatusEl.textContent = "Fetching file manifest...";
         const res = await fetch("/api/folders/" + folderId + "/manifest");
         if (!res.ok) {
@@ -382,7 +387,7 @@
           mirrorStatusEl.textContent = "Error: " + err.message;
         }
       } finally {
-        downloadAllFolderBtn.disabled = false;
+        directSaveBtn.disabled = false;
       }
     }
 
@@ -421,14 +426,6 @@
     }
 
     async function downloadEntireFolderInBrowser() {
-      if (typeof window.showDirectoryPicker === "function" && window.isSecureContext) {
-        await saveDirectlyWithPicker();
-        return;
-      }
-      if (confirm("Direct browser folder save needs HTTPS or localhost. Download Mirror Script (.bat) to recreate the folder structure? (Cancel to download individual files)")) {
-        window.location.href = "/api/folders/" + folderId + "/mirror-script?format=bat";
-        return;
-      }
       mirrorStatusEl.textContent = "Loading file list...";
       const res = await fetch("/api/folders/" + folderId + "/manifest");
       if (!res.ok) {
@@ -448,6 +445,8 @@
     downloadAllViewBtn.addEventListener("click", () => {
       downloadFileList(currentViewFiles, viewDownloadStatusEl);
     });
+
+    directSaveBtn.addEventListener("click", saveDirectlyWithPicker);
 
     deleteBtn.addEventListener("click", async () => {
       if (!currentFolder) return;

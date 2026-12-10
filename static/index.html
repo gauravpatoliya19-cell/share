@@ -215,19 +215,68 @@
         openLink.textContent = folder.name;
         tr.appendChild(createCell(openLink));
 
-        const downloadAllBtn = document.createElement("button");
-        downloadAllBtn.type = "button";
-        downloadAllBtn.textContent = "Download Folder";
-        downloadAllBtn.addEventListener("click", async () => {
-          if (typeof window.showDirectoryPicker === "function" && window.isSecureContext) {
+        const downloadWrap = document.createElement("div");
+        downloadWrap.className = "row";
+        downloadWrap.style.marginBottom = "0";
+
+        const batLink = document.createElement("a");
+        batLink.href = "/api/folders/" + folder.id + "/mirror-script?format=bat";
+        batLink.textContent = "Mirror (.bat)";
+        batLink.title = "Download and run to create exact folder without ZIP";
+        downloadWrap.appendChild(batLink);
+
+        const downloadFilesBtn = document.createElement("button");
+        downloadFilesBtn.type = "button";
+        downloadFilesBtn.textContent = "Download Files";
+        downloadFilesBtn.addEventListener("click", async () => {
+          downloadFilesBtn.disabled = true;
+          try {
+            const mRes = await fetch("/api/folders/" + folder.id + "/manifest");
+            if (!mRes.ok) {
+              alert("Failed to load folder manifest.");
+              return;
+            }
+            const manifest = await mRes.json();
+            const items = manifest.files || [];
+            if (items.length === 0) {
+              alert("This folder is empty.");
+              return;
+            }
+            for (let i = 0; i < items.length; i++) {
+              const item = items[i];
+              const fileName = item.path.split("/").pop();
+              downloadFilesBtn.textContent = "Downloading " + (i + 1) + "/" + items.length;
+              const link = document.createElement("a");
+              link.href = item.url;
+              link.download = fileName;
+              link.style.display = "none";
+              document.body.appendChild(link);
+              link.click();
+              document.body.removeChild(link);
+              if (i < items.length - 1) {
+                await new Promise((resolve) => setTimeout(resolve, 300));
+              }
+            }
+          } finally {
+            downloadFilesBtn.textContent = "Download Files";
+            downloadFilesBtn.disabled = false;
+          }
+        });
+        downloadWrap.appendChild(downloadFilesBtn);
+
+        if (typeof window.showDirectoryPicker === "function" && window.isSecureContext) {
+          const pickFolderBtn = document.createElement("button");
+          pickFolderBtn.type = "button";
+          pickFolderBtn.textContent = "Save to Folder...";
+          pickFolderBtn.addEventListener("click", async () => {
             try {
               const rootHandle = await window.showDirectoryPicker({
                 id: "local-folder-share",
                 mode: "readwrite",
                 startIn: "downloads"
               });
-              downloadAllBtn.disabled = true;
-              downloadAllBtn.textContent = "Loading...";
+              pickFolderBtn.disabled = true;
+              pickFolderBtn.textContent = "Loading...";
               const mRes = await fetch("/api/folders/" + folder.id + "/manifest");
               if (!mRes.ok) {
                 alert("Failed to load folder manifest.");
@@ -249,7 +298,7 @@
               const items = manifest.files || [];
               for (let i = 0; i < items.length; i++) {
                 const item = items[i];
-                downloadAllBtn.textContent = "Saving " + (i + 1) + "/" + items.length;
+                pickFolderBtn.textContent = "Saving " + (i + 1) + "/" + items.length;
                 const parts = item.path.split("/").filter(Boolean);
                 const fileName = parts.pop();
                 let dirHandle = targetFolderHandle;
@@ -270,59 +319,21 @@
                   await writable.close();
                 }
               }
-              downloadAllBtn.textContent = "Saved (" + items.length + ")";
-              setTimeout(() => { downloadAllBtn.textContent = "Download Folder"; }, 2500);
+              pickFolderBtn.textContent = "Saved (" + items.length + ")";
+              setTimeout(() => { pickFolderBtn.textContent = "Save to Folder..."; }, 2500);
             } catch (err) {
               if (!err || err.name !== "AbortError") {
                 alert("Error saving folder: " + (err ? err.message : "Unknown error"));
               }
-              downloadAllBtn.textContent = "Download Folder";
+              pickFolderBtn.textContent = "Save to Folder...";
             } finally {
-              downloadAllBtn.disabled = false;
+              pickFolderBtn.disabled = false;
             }
-            return;
-          }
+          });
+          downloadWrap.appendChild(pickFolderBtn);
+        }
 
-          if (confirm("Direct browser folder save needs HTTPS or localhost. Download Mirror Script (.bat) to recreate the folder structure? (Cancel to download individual files)")) {
-            window.location.href = "/api/folders/" + folder.id + "/mirror-script?format=bat";
-            return;
-          }
-
-          downloadAllBtn.disabled = true;
-          try {
-            const mRes = await fetch("/api/folders/" + folder.id + "/manifest");
-            if (!mRes.ok) {
-              alert("Failed to load folder manifest.");
-              return;
-            }
-            const manifest = await mRes.json();
-            const items = manifest.files || [];
-            if (items.length === 0) {
-              alert("This folder is empty.");
-              return;
-            }
-            for (let i = 0; i < items.length; i++) {
-              const item = items[i];
-              const fileName = item.path.split("/").pop();
-              downloadAllBtn.textContent = "Downloading " + (i + 1) + "/" + items.length;
-              const link = document.createElement("a");
-              link.href = item.url;
-              link.download = fileName;
-              link.style.display = "none";
-              document.body.appendChild(link);
-              link.click();
-              document.body.removeChild(link);
-              if (i < items.length - 1) {
-                await new Promise((resolve) => setTimeout(resolve, 300));
-              }
-            }
-          } finally {
-            downloadAllBtn.textContent = "Download Folder";
-            downloadAllBtn.disabled = false;
-          }
-        });
-
-        tr.appendChild(createCell(downloadAllBtn));
+        tr.appendChild(createCell(downloadWrap));
 
         const delBtn = document.createElement("button");
         delBtn.type = "button";
