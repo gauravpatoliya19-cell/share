@@ -101,10 +101,11 @@
         <tr>
           <th>Folder Name</th>
           <th>Download</th>
+          <th>Delete</th>
         </tr>
       </thead>
       <tbody id="foldersBody">
-        <tr><td colspan="2">Loading...</td></tr>
+        <tr><td colspan="3">Loading...</td></tr>
       </tbody>
     </table>
   </section>
@@ -187,7 +188,7 @@
         const errMsg = await readErrorDetail(res, "Failed to load folders.");
         const tr = document.createElement("tr");
         const td = document.createElement("td");
-        td.colSpan = 2;
+        td.colSpan = 3;
         td.textContent = errMsg;
         tr.appendChild(td);
         foldersBody.appendChild(tr);
@@ -199,7 +200,7 @@
       if (!data.folders || data.folders.length === 0) {
         const tr = document.createElement("tr");
         const td = document.createElement("td");
-        td.colSpan = 2;
+        td.colSpan = 3;
         td.textContent = "No folders stored yet.";
         tr.appendChild(td);
         foldersBody.appendChild(tr);
@@ -253,6 +254,30 @@
         });
 
         tr.appendChild(createCell(downloadAllBtn));
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.textContent = "✕ Delete";
+        delBtn.title = "Delete folder";
+        delBtn.setAttribute("aria-label", "Delete folder " + folder.name);
+        delBtn.addEventListener("click", async () => {
+          if (!confirm("Permanently delete folder '" + folder.name + "' and all its files?")) {
+            return;
+          }
+          delBtn.disabled = true;
+          try {
+            const delRes = await fetch("/api/folders/" + folder.id, { method: "DELETE" });
+            if (delRes.ok) {
+              await loadFolders();
+            } else {
+              const errMsg = await readErrorDetail(delRes, "Failed to delete folder.");
+              alert(errMsg);
+            }
+          } finally {
+            delBtn.disabled = false;
+          }
+        });
+        tr.appendChild(createCell(delBtn));
 
         foldersBody.appendChild(tr);
       }
