@@ -217,8 +217,71 @@
 
         const downloadAllBtn = document.createElement("button");
         downloadAllBtn.type = "button";
-        downloadAllBtn.textContent = "Download All";
+        downloadAllBtn.textContent = "Download Folder";
         downloadAllBtn.addEventListener("click", async () => {
+          if (typeof window.showDirectoryPicker === "function" && window.isSecureContext) {
+            try {
+              const rootHandle = await window.showDirectoryPicker({ mode: "readwrite" });
+              downloadAllBtn.disabled = true;
+              downloadAllBtn.textContent = "Loading...";
+              const mRes = await fetch("/api/folders/" + folder.id + "/manifest");
+              if (!mRes.ok) {
+                alert("Failed to load folder manifest.");
+                return;
+              }
+              const manifest = await mRes.json();
+              const safeFolderName = (folder.name || "SharedFolder").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() || "SharedFolder";
+              const targetFolderHandle = await rootHandle.getDirectoryHandle(safeFolderName, { create: true });
+
+              for (const dirRel of manifest.dirs || []) {
+                let dirHandle = targetFolderHandle;
+                for (const part of dirRel.split("/").filter(Boolean)) {
+                  dirHandle = await dirHandle.getDirectoryHandle(part, { create: true });
+                }
+              }
+
+              const items = manifest.files || [];
+              for (let i = 0; i < items.length; i++) {
+                const item = items[i];
+                downloadAllBtn.textContent = "Saving " + (i + 1) + "/" + items.length;
+                const parts = item.path.split("/").filter(Boolean);
+                const fileName = parts.pop();
+                let dirHandle = targetFolderHandle;
+                for (const part of parts) {
+                  dirHandle = await dirHandle.getDirectoryHandle(part, { create: true });
+                }
+                const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
+                const writable = await fileHandle.createWritable();
+                const fileResp = await fetch(item.url);
+                if (!fileResp.ok) {
+                  await writable.abort();
+                  throw new Error("Failed downloading " + item.path);
+                }
+                if (fileResp.body) {
+                  await fileResp.body.pipeTo(writable);
+                } else {
+                  await writable.write(await fileResp.arrayBuffer());
+                  await writable.close();
+                }
+              }
+              downloadAllBtn.textContent = "Saved (" + items.length + ")";
+              setTimeout(() => { downloadAllBtn.textContent = "Download Folder"; }, 2500);
+            } catch (err) {
+              if (!err || err.name !== "AbortError") {
+                alert("Error saving folder: " + (err ? err.message : "Unknown error"));
+              }
+              downloadAllBtn.textContent = "Download Folder";
+            } finally {
+              downloadAllBtn.disabled = false;
+            }
+            return;
+          }
+
+          if (confirm("Direct browser folder save needs HTTPS or localhost. Download Mirror Script (.bat) to recreate the folder structure? (Cancel to download individual files)")) {
+            window.location.href = "/api/folders/" + folder.id + "/mirror-script?format=bat";
+            return;
+          }
+
           downloadAllBtn.disabled = true;
           try {
             const mRes = await fetch("/api/folders/" + folder.id + "/manifest");
@@ -248,7 +311,7 @@
               }
             }
           } finally {
-            downloadAllBtn.textContent = "Download All";
+            downloadAllBtn.textContent = "Download Folder";
             downloadAllBtn.disabled = false;
           }
         });
