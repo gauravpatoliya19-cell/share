@@ -326,9 +326,15 @@
     async function saveDirectlyWithPicker() {
       if (!currentFolder) return;
       try {
-        const rootHandle = await window.showDirectoryPicker({ mode: "readwrite" });
+        const rootHandle = await window.showDirectoryPicker({
+          id: "local-folder-share",
+          mode: "readwrite",
+          startIn: "downloads"
+        });
         const safeFolderName = (currentFolder.name || "SharedFolder").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() || "SharedFolder";
-        const targetFolderHandle = await rootHandle.getDirectoryHandle(safeFolderName, { create: true });
+        const targetFolderHandle = rootHandle.name === safeFolderName
+          ? rootHandle
+          : await rootHandle.getDirectoryHandle(safeFolderName, { create: true });
         downloadAllFolderBtn.disabled = true;
         mirrorStatusEl.textContent = "Fetching file manifest...";
         const res = await fetch("/api/folders/" + folderId + "/manifest");
